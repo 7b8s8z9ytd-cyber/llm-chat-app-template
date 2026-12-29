@@ -36,6 +36,23 @@ footer{text-align:center;color:#64879e;font-size:10px;padding:8px 0 24px;letter-
 <div class="layout">
 <div class="stack">
 <section class="card"><div class="section-title"><h2>GLOBAL MARKET WATCH</h2><span class="eyebrow" id="marketStamp">SYNTHETIC FEED · PAUSED</span></div><div class="markets" id="markets"></div></section>
+<section class="card" id="strategy-lab">
+ <div class="section-title"><h2>STRATEGY LAB / HISTORICAL TESTING</h2><span class="eyebrow">EDUCATIONAL ONLY</span></div>
+ <div class="sub" style="line-height:1.6">Test a simple 5-day / 20-day moving-average example against historical daily closing prices. This is a learning tool, not a forecast or a recommendation.</div>
+ <div class="controls">
+  <input id="history-symbol" class="btn" value="AAPL" maxlength="15" aria-label="Historical ticker symbol" style="width:110px;text-align:left">
+  <button class="btn primary" id="run-backtest">LOAD DATA &amp; BACKTEST</button>
+  <button class="btn" id="ai-review">JARVIS EXPLAIN RESULTS</button>
+ </div>
+ <div class="sub" id="history-status" aria-live="polite">Historical data is not connected yet. Configure a data-provider secret to enable this feature.</div>
+ <div class="risk-row"><span>Historical observations</span><strong id="history-count">—</strong></div>
+ <div class="risk-row"><span>Example strategy return</span><strong id="strategy-return">—</strong></div>
+ <div class="risk-row"><span>Buy-and-hold comparison</span><strong id="hold-return">—</strong></div>
+ <div class="risk-row"><span>Maximum historical drawdown</span><strong id="max-drawdown">—</strong></div>
+ <div class="risk-row"><span>Completed simulated round trips</span><strong id="backtest-trades">—</strong></div>
+ <div id="ai-review-output" class="event" style="margin-top:12px;white-space:pre-wrap">JARVIS analysis will explain the calculations after a successful backtest.</div>
+ <div class="sub" style="margin-top:10px">Data note: historical end-of-day equity prices only. Not a live feed. Results omit fees, taxes, spreads and slippage, and past performance does not predict future results.</div>
+</section>
 <section class="card"><div class="section-title"><h2>PORTFOLIO PERFORMANCE</h2><span class="eyebrow">SIMULATED EQUITY</span></div><div class="chart-wrap"><canvas id="chart" width="1000" height="300" aria-label="Simulated portfolio performance chart"></canvas></div></section>
 <section class="card"><div class="section-title"><h2>SIMULATED TRADE LOG</h2><span class="eyebrow">MOST RECENT FIRST</span></div><div style="overflow:auto"><table><thead><tr><th>TIME</th><th>ASSET</th><th>ACTION</th><th>UNITS</th><th>PRICE</th><th>STATUS</th></tr></thead><tbody id="trades"><tr><td colspan="6" class="empty">No simulated trades yet. Start the paper engine to begin.</td></tr></tbody></table></div></section>
 </div>
@@ -88,6 +105,59 @@ state.history.push(total());if(state.history.length>180)state.history.shift();st
 function pause(){state.running=false;if(timer){clearInterval(timer);timer=null;}render();}
 function start(){if(state.running)return;state.running=true;render();addEvent("<strong>"+stamp()+"</strong> — Paper autopilot started. Synthetic data only.");analyse();timer=setInterval(analyse,5000);}
 $("start").addEventListener("click",start);$("stop").addEventListener("click",()=>{pause();addEvent("<strong>"+stamp()+"</strong> — Paper autopilot paused.");});$("step").addEventListener("click",analyse);$("reset").addEventListener("click",()=>{pause();if(!confirm("Reset the virtual €10,000 account and erase its local simulated trade history?"))return;state={cash:START,positions:{},trades:[],history:[START],running:false,prices:{},series:{},lastAnalysis:"Account reset. Ready for analysis."};assets.forEach(a=>state.prices[a.symbol]=a.price);save();$("feed").innerHTML='<div class="event">Virtual account reset. Synthetic feed ready.</div>';render();});
+
+let lastBacktest=null;
+function setHistoryStatus(message){$("history-status").textContent=message;}
+function pct(value){return (value>=0?"+":"")+value.toFixed(2)+"%";}
+function runHistoricalBacktest(){
+ const symbol=$("history-symbol").value.trim().toUpperCase();
+ if(!/^[A-Z0-9.]{1,15}$/.test(symbol)){setHistoryStatus("Enter a valid ticker symbol.");return;}
+ $("run-backtest").disabled=true;setHistoryStatus("Requesting historical daily data…");
+ fetch("/api/market/history?symbol="+encodeURIComponent(symbol),{headers:{"accept":"application/json"}})
+ .then(async response=>{const data=await response.json();if(!response.ok)throw new Error(data.error||"Historical data request failed.");return data;})
+ .then(data=>{
+  const points=data.points||[];if(points.length<35)throw new Error("Not enough historical observations for this example.");
+  let cash=10000,units=0,entry=0,roundTrips=0,peak=10000,maxDrawdown=0;
+  const equity=[],first=points[0].close,last=points[points.length-1].close;
+  for(let i=0;i<points.length;i++){
+   const closes=points.slice(0,i+1).map(p=>p.close);
+   if(i>=19){
+    const short=closes.slice(-5).reduce((a,b)=>a+b,0)/5;
+    const long=closes.slice(-20).reduce((a,b)=>a+b,0)/20;
+    if(units===0&&short>long){units=cash/points[i].close;entry=points[i].close;cash=0;}
+    else if(units>0&&short<long){cash=units*points[i].close;units=0;roundTrips++;}
+   }
+   const value=cash+units*points[i].close;equity.push(value);peak=Math.max(peak,value);maxDrawdown=Math.max(maxDrawdown,(peak-value)/peak);
+  }
+  const strategyValue=cash+units*last;
+  const strategyReturn=(strategyValue/10000-1)*100;
+  const holdReturn=(last/first-1)*100;
+  lastBacktest={symbol,points,strategyReturn,holdReturn,maxDrawdown:maxDrawdown*100,roundTrips,strategyValue,source:data.source,freshness:data.freshness};
+  $("history-count").textContent=String(points.length);
+  $("strategy-return").textContent=pct(strategyReturn);
+  $("hold-return").textContent=pct(holdReturn);
+  $("max-drawdown").textContent=pct(-maxDrawdown*100);
+  $("backtest-trades").textContent=String(roundTrips);
+  setHistoryStatus("Loaded "+symbol+" historical data through "+points[points.length-1].date+". "+data.freshness);
+  $("ai-review-output").textContent="Backtest complete. Select JARVIS EXPLAIN RESULTS for a plain-language explanation.";
+ })
+ .catch(error=>{setHistoryStatus(error.message+" The synthetic paper simulator remains available.");})
+ .finally(()=>{$("run-backtest").disabled=false;});
+}
+async function explainBacktest(){
+ if(!lastBacktest){$("ai-review-output").textContent="Run a historical backtest first.";return;}
+ $("ai-review").disabled=true;$("ai-review-output").textContent="JARVIS is reviewing the calculations…";
+ try{
+  const b=lastBacktest;
+  const response=await fetch("/api/chat",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({messages:[{role:"user",content:"Explain this educational historical backtest in plain language. Do not recommend buying or selling, do not predict future returns, and clearly mention limitations. Data: "+JSON.stringify({symbol:b.symbol,observations:b.points.length,strategyReturnPct:b.strategyReturn,buyAndHoldReturnPct:b.holdReturn,maxDrawdownPct:b.maxDrawdown,roundTrips:b.roundTrips,source:b.source,freshness:b.freshness})}]})});
+  const data=await response.json();if(!response.ok)throw new Error(data.error||"AI analysis unavailable.");
+  $("ai-review-output").textContent=data.response||"JARVIS returned no explanation.";
+ }catch(error){$("ai-review-output").textContent="JARVIS analysis unavailable: "+error.message;}
+ finally{$("ai-review").disabled=false;}
+}
+$("run-backtest").addEventListener("click",runHistoricalBacktest);
+$("ai-review").addEventListener("click",explainBacktest);
+
 load();assets.forEach(a=>{state.prices[a.symbol]??=a.price;state.series[a.symbol]??=[];});render();
 })();
 </script>
