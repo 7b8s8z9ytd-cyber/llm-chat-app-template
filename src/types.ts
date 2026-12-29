@@ -2,7 +2,9 @@
  * Type definitions for the LLM chat application.
  */
 
-export interface Env {\n\t/** D1 database for encrypted, client-side-encrypted device sync. */\n\tDB?: D1Database;
+export interface Env {
+	/** Optional server-side key for educational historical market data. */
+	ALPHA_VANTAGE_API_KEY?: string;\n\t/** D1 database for encrypted, client-side-encrypted device sync. */\n\tDB?: D1Database;
 	/**
 	 * Binding for the Workers AI API.
 	 */
