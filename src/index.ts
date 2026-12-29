@@ -90,6 +90,38 @@ export default {
 			return jsonResponse({ error: "Method not allowed." }, 405);
 		}
 
+		if (url.pathname === "/api/market/history") {
+			if (request.method !== "GET") return jsonResponse({ error: "Method not allowed." }, 405);
+			if (!env.ALPHA_VANTAGE_API_KEY) return jsonResponse({ error: "Market data provider is not configured. An authorised adult/project owner must add the provider key as a Cloudflare Worker secret." }, 503);
+			const symbol = (url.searchParams.get("symbol") || "").trim().toUpperCase();
+			if (!/^[A-Z0-9.]{1,15}$/.test(symbol)) return jsonResponse({ error: "Enter a valid ticker symbol, for example AAPL." }, 400);
+			try {
+				const upstreamUrl = new URL("https://www.alphavantage.co/query");
+				upstreamUrl.searchParams.set("function", "TIME_SERIES_DAILY");
+				upstreamUrl.searchParams.set("symbol", symbol);
+				upstreamUrl.searchParams.set("outputsize", "compact");
+				upstreamUrl.searchParams.set("apikey", env.ALPHA_VANTAGE_API_KEY);
+				const upstream = await fetch(upstreamUrl.toString(), { headers: { "accept": "application/json" } });
+				if (!upstream.ok) return jsonResponse({ error: "Market data provider returned HTTP " + upstream.status + "." }, 502);
+				const payload = await upstream.json() as Record<string, unknown>;
+				const seriesKey = Object.keys(payload).find((key) => key.startsWith("Time Series"));
+				if (!seriesKey || !payload[seriesKey] || typeof payload[seriesKey] !== "object") {
+					const message = String(payload.Note || payload.Information || payload["Error Message"] || "No daily history was returned for this ticker.");
+					return jsonResponse({ error: message.slice(0, 240) }, 502);
+				}
+				const raw = payload[seriesKey] as Record<string, Record<string, string>>;
+				const points = Object.entries(raw).map(([date, bar]) => ({ date, close: Number(bar["4. close"]) }))
+					.filter((point) => Number.isFinite(point.close) && point.close > 0)
+					.sort((a, b) => a.date.localeCompare(b.date))
+					.slice(-100);
+				if (points.length < 35) return jsonResponse({ error: "Not enough valid daily observations were returned to run the selected historical tests." }, 422);
+				return jsonResponse({ symbol, source: "Alpha Vantage daily historical data", freshness: "End-of-day historical data; not a live quote.", points, fetchedAt: new Date().toISOString() });
+			} catch (error) {
+				const detail = error instanceof Error ? error.message : String(error);
+				return jsonResponse({ error: "Unable to retrieve historical market data: " + detail.slice(0, 180) }, 502);
+			}
+		}
+
 		// API Routes
 		if (url.pathname === "/api/chat") {
 			// Handle POST requests for chat
